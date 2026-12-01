@@ -148,7 +148,16 @@ def _trim_metrics(path: Path, keep_through_epoch: int) -> None:
     if not path.is_file():
         return
     lines = [line for line in path.read_text(encoding='utf-8').splitlines() if line.strip()]
-    kept = [line for line in lines if json.loads(line)['epoch'] <= keep_through_epoch]
+    kept = []
+    for index, line in enumerate(lines):
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            if index != len(lines) - 1:
+                raise
+            break  # a torn last line from an interrupted append; the epoch it recorded replays
+        if row['epoch'] <= keep_through_epoch:
+            kept.append(line)
     if len(kept) == len(lines):
         return
     tmp = path.with_name(path.name + '.tmp')
@@ -156,7 +165,15 @@ def _trim_metrics(path: Path, keep_through_epoch: int) -> None:
     os.replace(tmp, path)
 
 
-def _restore(out: Path, identity: dict, model, optimizer, scheduler, scaler) -> dict | None:
+def _has_progress(out: Path) -> bool:
+    if (out / 'run_config.json').is_file() or (out / 'last' / 'training_state.pt').is_file():
+        return True
+    metrics = out / 'metrics.jsonl'
+    return metrics.is_file() and any(
+        line.strip() for line in metrics.read_text(encoding='utf-8').splitlines())
+
+
+def _check_identity(out: Path, identity: dict) -> None:
     run_config_path = out / 'run_config.json'
     if not run_config_path.is_file():
         raise ValueError(f'cannot resume {out}: run_config.json is missing')
@@ -166,6 +183,8 @@ def _restore(out: Path, identity: dict, model, optimizer, scheduler, scaler) -> 
         if saved_value != value:
             raise ValueError(f'cannot resume {out}: {key} changed from {saved_value!r} to {value!r}')
 
+
+def _restore(out: Path, model, optimizer, scheduler, scaler) -> dict | None:
     _recover_best(out)
     state_path = out / 'last' / 'training_state.pt'
     state = None
@@ -253,9 +272,13 @@ def train(config: TrainConfig, components: Components | None = None,
     if out.exists() and not config.resume:
         raise ValueError(f'output_dir already exists: {out}; pass resume=True to continue it')
 
-    train_path = Path(config.data_dir) / 'train.jsonl'
-    val_path = Path(config.data_dir) / 'val.jsonl'
+    data_dir = root / config.data_dir
+    train_path = data_dir / 'train.jsonl'
+    val_path = data_dir / 'val.jsonl'
     identity = _identity(config, sha256(train_path), sha256(val_path))
+    fresh = not out.exists() or not _has_progress(out)
+    if not fresh:
+        _check_identity(out, identity)
 
     if components is None:
         components = load_components(model_id)
@@ -266,6 +289,11 @@ def train(config: TrainConfig, components: Components | None = None,
     val_records = _load_records(val_path, config.max_val_samples)
     if not train_records or not val_records:
         raise ValueError('train and val splits must each contain at least one record')
+    for split_name, records in (('train', train_records), ('val', val_records)):
+        for record in records:
+            if not cleanup(record['text']):
+                raise ValueError(f"{split_name} clip {record.get('clip_id')!r} has no text "
+                                 'after cleanup')
     train_set = SpeechDataset(train_records, root, components.feature_extractor, components.encode)
     val_set = SpeechDataset(val_records, root, components.feature_extractor, components.encode)
 
@@ -279,11 +307,9 @@ def train(config: TrainConfig, components: Components | None = None,
     scaler = torch.amp.GradScaler('cuda') if device.type == 'cuda' else None
 
     state = None
-    if out.exists():
-        state = _restore(out, identity, model, optimizer, scheduler, scaler)
-    else:
-        out.mkdir(parents=True)
-        (out / 'last').mkdir()
+    if fresh:
+        out.mkdir(parents=True, exist_ok=True)
+        (out / 'last').mkdir(exist_ok=True)
         _write_json_file(out / 'run_config.json', {
             'config': _config_record(config),
             'model_id': model_id,
@@ -293,6 +319,8 @@ def train(config: TrainConfig, components: Components | None = None,
             'torch_version': torch.__version__,
             'transformers_version': transformers.__version__,
         })
+    else:
+        state = _restore(out, model, optimizer, scheduler, scaler)
 
     done = state['epoch'] if state else 0
     best_wer = state['best_wer'] if state else math.inf
@@ -326,8 +354,10 @@ def train(config: TrainConfig, components: Components | None = None,
         row = {'epoch': epoch, 'train_loss': train_loss, 'val_loss': val_loss,
                'val_wer': val_wer, 'val_cer': val_cer, 'learning_rate': learning_rate,
                'seconds': round(time.monotonic() - started, 3)}
+        line = json.dumps(row, ensure_ascii=False, allow_nan=False)
         with (out / 'metrics.jsonl').open('a', encoding='utf-8') as stream:
-            stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + '\n')
+            stream.write(line + '\n')
+        print(line, flush=True)
 
         state = {
             'model': model.state_dict(),

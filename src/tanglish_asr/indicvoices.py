@@ -16,6 +16,7 @@ import wave
 from pathlib import Path
 
 from .common import protect_private_write, sha256
+from .normalize import cleanup
 
 MAX_DURATION_S = 30.0
 EXCLUSION_ORDER = ('missing_audio', 'audio_issue', 'bracket_marker', 'empty_text',
@@ -93,7 +94,7 @@ def _exclusion(row: dict) -> str | None:
         return 'audio_issue'
     if BRACKETS.search(text):
         return 'bracket_marker'
-    if not text:
+    if not cleanup(text):
         return 'empty_text'
     if any(c.isalpha() and not unicodedata.name(c, '').startswith('LATIN') for c in text):
         return 'non_latin'

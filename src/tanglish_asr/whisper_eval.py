@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+from datetime import datetime
 from pathlib import Path
 
 import torch
@@ -46,8 +47,26 @@ def load_reviews(path: Path, records: list[dict]) -> dict[str, str]:
         if row['draft_text'] != by_id[clip_id]['text']:
             raise ValueError(f'Stale review sheet: draft text changed for {clip_id}')
     approved = [row for row in rows if row['review_status'] == 'approved']
+    for row in approved:
+        try:
+            stamp = datetime.fromisoformat(row['reviewed_at'])
+        except ValueError as error:
+            raise ValueError(f"reviewed_at for {row['clip_id']} is not an ISO timestamp: "
+                             f"{row['reviewed_at']!r}") from error
+        if stamp.tzinfo is None:
+            raise ValueError(f"reviewed_at for {row['clip_id']} must include a timezone offset")
     check_review(approved)
     return {row['clip_id']: row['corrected_text'].strip() or row['draft_text'] for row in approved}
+
+
+def check_references(records: list[dict], reviews: dict[str, str] | None) -> None:
+    """Refuse references that would score as empty after cleanup, before any model is loaded."""
+    for record in records:
+        if not cleanup(record['text']):
+            raise ValueError(f"reference for clip {record['clip_id']} is empty after cleanup")
+    for clip_id, text in (reviews or {}).items():
+        if not cleanup(text):
+            raise ValueError(f'approved review text for clip {clip_id} is empty after cleanup')
 
 
 def _score_block(pairs: list[tuple[str, str]]) -> dict:
@@ -115,6 +134,7 @@ def main(argv: list[str] | None = None) -> None:
     records = read_split(args.split)
     split_sha256 = sha256(args.split)
     reviews = load_reviews(args.review_csv, records) if args.review_csv else None
+    check_references(records, reviews)
 
     processor = load_processor(args.model)
     model = prepare_model(WhisperForConditionalGeneration.from_pretrained(args.model))

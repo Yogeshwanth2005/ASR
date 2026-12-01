@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
-from tanglish_asr.cloud import files_to_upload
+from tanglish_asr.cloud import files_to_upload, remote_data_dir
 
 
 class FilesToUploadTests(unittest.TestCase):
@@ -69,6 +69,30 @@ class FilesToUploadTests(unittest.TestCase):
         self.point_first_row_at('Data/a.wav')
         with self.assertRaises(ValueError):
             files_to_upload(self.root, self.data_dir)
+
+
+class RemoteDataDirTests(unittest.TestCase):
+    def test_backslashes_become_posix_and_dot_segments_are_dropped(self):
+        self.assertEqual(remote_data_dir('private_outputs\\finetune_data_v1'),
+                         'private_outputs/finetune_data_v1')
+        self.assertEqual(remote_data_dir('./private_outputs/./splits/'),
+                         'private_outputs/splits')
+
+    def test_absolute_paths_are_refused(self):
+        for bad in ('/etc/private_outputs/x', 'C:\\private_outputs\\x', '\\\\server\\share\\x'):
+            with self.assertRaises(ValueError):
+                remote_data_dir(bad)
+
+    def test_parent_segments_are_refused(self):
+        for bad in ('private_outputs/../Data', 'private_outputs\\..\\Data',
+                    'private_outputs/splits/../../secret'):
+            with self.assertRaises(ValueError):
+                remote_data_dir(bad)
+
+    def test_paths_outside_private_outputs_are_refused(self):
+        for bad in ('Data/splits', 'private_outputs', 'private_outputs_old/splits', ''):
+            with self.assertRaises(ValueError):
+                remote_data_dir(bad)
 
 
 if __name__ == '__main__':

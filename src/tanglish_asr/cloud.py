@@ -5,6 +5,25 @@ import json
 from pathlib import Path
 
 SPLIT_FILES = ('train.jsonl', 'val.jsonl', 'split_report.json')
+REMOTE_PREFIX = 'private_outputs/'
+
+
+def remote_data_dir(data_dir: str) -> str:
+    """Return a split folder as a POSIX path under private_outputs/, or raise ValueError.
+
+    Windows separators are accepted. Absolute paths, '..' segments and paths outside
+    private_outputs/ are refused before anything is uploaded or run.
+    """
+    text = data_dir.replace(chr(92), '/')
+    if text.startswith('/') or text[1:2] == ':':
+        raise ValueError(f'data_dir must be relative to the repo root, got {data_dir!r}')
+    parts = [part for part in text.split('/') if part not in ('', '.')]
+    if '..' in parts:
+        raise ValueError(f'data_dir must not contain ".." segments, got {data_dir!r}')
+    normalized = '/'.join(parts)
+    if not normalized.startswith(REMOTE_PREFIX):
+        raise ValueError(f'data_dir must be inside private_outputs/, got {data_dir!r}')
+    return normalized
 
 
 def files_to_upload(root: Path, data_dir: Path) -> list[tuple[Path, str]]:

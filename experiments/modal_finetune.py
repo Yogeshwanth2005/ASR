@@ -11,7 +11,7 @@ from pathlib import Path
 
 import modal
 
-from tanglish_asr.cloud import files_to_upload
+from tanglish_asr.cloud import files_to_upload, remote_data_dir
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REMOTE_ROOT = Path('/root/asr')
@@ -21,24 +21,23 @@ app = modal.App('tanglish-whisper-finetune')
 volume = modal.Volume.from_name('tanglish-asr', create_if_missing=True)
 image = (
     modal.Image.debian_slim(python_version='3.11')
-    .pip_install_from_requirements('requirements-modal.txt')
+    .pip_install_from_requirements(str(REPO_ROOT / 'requirements-modal.txt'))
     .add_local_python_source('tanglish_asr')
 )
 
 
-@app.function(image=image, gpu='T4', timeout=6 * 3600, retries=modal.Retries(max_retries=3),
+@app.function(image=image, gpu='T4', cpu=4, timeout=6 * 3600, retries=modal.Retries(max_retries=3),
               volumes={str(REMOTE_ROOT / 'private_outputs'): volume})
 def train_remote(model: str, run_name: str, data_dir: str, epochs: int, smoke: bool) -> dict:
     from tanglish_asr.finetune import TrainConfig, train
 
     if smoke:
-        epochs, max_train, max_val = 1, 64, 16
+        epochs, max_train, max_val = 2, 64, 16
     else:
         max_train, max_val = None, None
     config = TrainConfig(
         model=model,
         root=REMOTE_ROOT,
-        # finetune.train opens data_dir relative to the process cwd, so pass it absolute.
         data_dir=REMOTE_ROOT / data_dir,
         output_dir=Path('private_outputs/runs') / run_name,
         epochs=epochs,
@@ -47,14 +46,28 @@ def train_remote(model: str, run_name: str, data_dir: str, epochs: int, smoke: b
         max_val_samples=max_val,
         resume=True,
     )
-    summary = train(config, on_checkpoint=volume.commit)
+    try:
+        summary = train(config, on_checkpoint=volume.commit)
+    except (ValueError, FileNotFoundError) as error:
+        return {'error': f'{type(error).__name__}: {error}'}
+    except RuntimeError as error:
+        if 'non-finite' not in str(error):
+            raise
+        return {'error': f'{type(error).__name__}: {error}'}
     volume.commit()
     return summary
 
 
+def _checked_data_dir(data_dir: str) -> str:
+    try:
+        return remote_data_dir(data_dir)
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
+
+
 @app.local_entrypoint()
 def upload(data_dir: str = 'private_outputs/finetune_data_v1') -> None:
-    pairs = files_to_upload(REPO_ROOT, Path(data_dir))
+    pairs = files_to_upload(REPO_ROOT, Path(_checked_data_dir(data_dir)))
     total = 0
     with volume.batch_upload(force=True) as batch:
         for local_path, remote_path in pairs:
@@ -66,7 +79,16 @@ def upload(data_dir: str = 'private_outputs/finetune_data_v1') -> None:
 @app.local_entrypoint()
 def main(model: str, run_name: str, data_dir: str = 'private_outputs/finetune_data_v1',
          epochs: int = 8, smoke: bool = False) -> None:
+    from tanglish_asr.finetune import MODELS
+
     if not RUN_NAME_PATTERN.fullmatch(run_name):
         raise SystemExit(f'run_name must match [A-Za-z0-9][A-Za-z0-9_-]*, got {run_name!r}')
-    summary = train_remote.remote(model, run_name, data_dir, epochs, smoke)
+    if model not in MODELS:
+        raise SystemExit(f'model must be one of {sorted(MODELS)}, got {model!r}')
+    if epochs < 1:
+        raise SystemExit(f'epochs must be at least 1, got {epochs}')
+    summary = train_remote.remote(model, run_name, _checked_data_dir(data_dir), epochs, smoke)
+    if 'error' in summary:
+        print(summary['error'])
+        raise SystemExit(1)
     print(json.dumps(summary, allow_nan=False))

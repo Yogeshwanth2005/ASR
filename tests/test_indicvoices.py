@@ -1,10 +1,13 @@
 """Offline tests for speaker-separated IndicVoices splits. Synthetic fixtures only."""
 import csv
 import json
+import sys
 import tempfile
 import unittest
 import wave
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
 from tanglish_asr.indicvoices import build_splits, filter_rows, load_drafts, split_rows
 
@@ -89,6 +92,13 @@ class IndicVoicesTests(unittest.TestCase):
         self.assertEqual([r['clip_id'] for r in kept], ['a'])
         self.assertEqual(excluded, {'missing_audio': 1, 'audio_issue': 1, 'bracket_marker': 1,
                                     'non_latin': 1, 'empty_text': 1})
+
+    def test_punctuation_only_draft_counts_as_empty(self):
+        kept, excluded = filter_rows(load_drafts(self.dataset([
+            clip('a', 's1', 'r1'), clip('b', 's2', 'r2', text='...'),
+            clip('c', 's3', 'r3', text=' ?! ')])))
+        self.assertEqual([r['clip_id'] for r in kept], ['a'])
+        self.assertEqual(excluded, {'empty_text': 2})
 
     def test_wrong_audio_format_is_excluded(self):
         dataset = self.dataset([clip('a', 's1', 'r1'), clip('b', 's2', 'r2')])

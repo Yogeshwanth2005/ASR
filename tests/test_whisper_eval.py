@@ -13,7 +13,7 @@ try:
 except ImportError as error:  # pragma: no cover - depends on the environment
     raise unittest.SkipTest(f'torch/transformers unavailable: {error}')
 
-from tanglish_asr.whisper_eval import check_output_path, load_reviews, score_split
+from tanglish_asr.whisper_eval import check_output_path, check_references, load_reviews, score_split
 
 REVIEW_FIELDS = ['clip_id', 'audio_path', 'duration_s', 'draft_text', 'corrected_text',
                  'review_status', 'reviewer', 'reviewed_at']
@@ -92,10 +92,30 @@ class LoadReviewsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_reviews(self.sheet(**kwargs), self.records)
 
+    def test_unparseable_or_naive_timestamp_names_the_clip(self):
+        records = [record('clip-7', 'naan varen')]
+        for stamp in ('2026-12-01 10:00', 'yesterday', ''):
+            with self.assertRaisesRegex(ValueError, 'clip-7'):
+                load_reviews(self.sheet(clip_id='clip-7', reviewed_at=stamp), records)
+
     def test_stale_unknown_or_misspelled_rows_fail(self):
         for kwargs in ({'draft': 'changed'}, {'clip_id': 'zz'}, {'status': 'aproved'}):
             with self.assertRaises(ValueError):
                 load_reviews(self.sheet(**kwargs), self.records)
+
+
+class ReferenceCheckTests(unittest.TestCase):
+    def test_clean_references_pass(self):
+        check_references([record('a', 'naan varen')], {'a': 'naan poren'})
+        check_references([record('a', 'naan varen')], None)
+
+    def test_record_text_empty_after_cleanup_names_the_clip(self):
+        with self.assertRaisesRegex(ValueError, 'bad-clip'):
+            check_references([record('good', 'naan varen'), record('bad-clip', ' ... ')], None)
+
+    def test_approved_review_text_empty_after_cleanup_names_the_clip(self):
+        with self.assertRaisesRegex(ValueError, 'a'):
+            check_references([record('a', 'naan varen')], {'a': '?!'})
 
 
 class OutputPathTests(unittest.TestCase):
