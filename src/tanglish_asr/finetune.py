@@ -11,6 +11,7 @@ import contextlib
 import json
 import math
 import os
+import shutil
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -108,7 +109,34 @@ def _write_json_file(path: Path, value: dict) -> None:
 def _identity(config: TrainConfig, train_sha: str, val_sha: str) -> dict:
     return {'model': config.model, 'train_sha256': train_sha, 'val_sha256': val_sha,
             'batch_size': config.batch_size, 'grad_accum': config.grad_accum,
-            'learning_rate': config.learning_rate, 'seed': config.seed}
+            'learning_rate': config.learning_rate, 'seed': config.seed,
+            'epochs': config.epochs, 'warmup_fraction': config.warmup_fraction,
+            'weight_decay': config.weight_decay,
+            'max_train_samples': config.max_train_samples,
+            'max_val_samples': config.max_val_samples}
+
+
+def _recover_best(out: Path) -> None:
+    # A crash between the two renames in _save_best leaves the previous best under best_model.old.
+    previous, best = out / 'best_model.old', out / 'best_model'
+    if previous.exists() and not best.exists():
+        os.replace(previous, best)
+
+
+def _save_best(out: Path, save: Callable[[Path], None]) -> None:
+    # Stage the checkpoint, then swap it in so a preempted save never corrupts the previous best.
+    best, staging, previous = out / 'best_model', out / 'best_model.tmp', out / 'best_model.old'
+    _recover_best(out)
+    if staging.exists():
+        shutil.rmtree(staging)
+    save(staging)
+    if previous.exists():
+        shutil.rmtree(previous)
+    if best.exists():
+        os.replace(best, previous)
+    os.replace(staging, best)
+    if previous.exists():
+        shutil.rmtree(previous)
 
 
 def _config_record(config: TrainConfig) -> dict:
@@ -138,6 +166,7 @@ def _restore(out: Path, identity: dict, model, optimizer, scheduler, scaler) -> 
         if saved_value != value:
             raise ValueError(f'cannot resume {out}: {key} changed from {saved_value!r} to {value!r}')
 
+    _recover_best(out)
     state_path = out / 'last' / 'training_state.pt'
     state = None
     if state_path.is_file():
@@ -289,7 +318,7 @@ def train(config: TrainConfig, components: Components | None = None,
                                                val_records, device, epoch)
         if val_wer < best_wer:
             best_wer, best_epoch, stale = val_wer, epoch, 0
-            components.save(out / 'best_model')
+            _save_best(out, components.save)
         else:
             stale += 1
         finished = epoch >= config.epochs or stale >= config.patience

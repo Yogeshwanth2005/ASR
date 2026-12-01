@@ -115,6 +115,17 @@ class FinetuneTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'train_sha256'):
             train(self.config(epochs=2, resume=True), self.components())
 
+    def test_resume_refuses_changed_epochs(self):
+        train(self.config(epochs=1), self.components())
+        with self.assertRaisesRegex(ValueError, 'epochs'):
+            train(self.config(epochs=2, resume=True), self.components())
+
+    def test_best_model_is_swapped_in_without_staging_leftovers(self):
+        train(self.config(epochs=2), self.components())
+        self.assertTrue((self.out / 'best_model' / 'saved.txt').is_file())
+        self.assertFalse((self.out / 'best_model.tmp').exists())
+        self.assertFalse((self.out / 'best_model.old').exists())
+
     def test_finished_run_is_not_retrained(self):
         train(self.config(epochs=1), self.components())
         train(self.config(epochs=1, resume=True), self.components())
