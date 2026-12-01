@@ -1,7 +1,7 @@
 # Roman-script Tanglish ASR
 
 Speech recognition for Tamil–English code-mixed speech (Tanglish), written in **Roman script**.
-Base model: OpenAI Whisper-small, fine-tuned with LoRA.
+Base models: OpenAI Whisper tiny and base, fully fine-tuned (all weights trained, no LoRA).
 
 > Fresh start (24 Nov 2026): new dataset, new training. The earlier pilot (Oct 2026) is archived outside this repo.
 
@@ -49,6 +49,46 @@ Commands: `audit`, `prepare`, `transcribe`, `review-import`, `evaluate`.
 Rules the code enforces: output must go inside `private_outputs/`, a run never overwrites an earlier run,
 and accuracy is scored only after a human has reviewed the reference transcripts
 (`private_outputs/<run>/reference_review.csv`).
+
+## Fine-tuning Whisper tiny and base
+
+Run from the repo root. Outputs go under `private_outputs/`. Rerunning a run name resumes that run; it never overwrites it.
+
+```sh
+# 1. Build speaker-separated splits (writes private_outputs/finetune_data_v1/)
+.venv/bin/python -m tanglish_asr.indicvoices --dataset_dir <IndicVoices dataset folder> --output_dir private_outputs/finetune_data_v1
+
+# 2. Local smoke test on CPU (one epoch, 64 train and 16 validation clips)
+.venv/bin/python -m tanglish_asr.finetune --model tiny --data_dir private_outputs/finetune_data_v1 \
+  --output_dir private_outputs/runs/local_smoke --epochs 1 --max_train_samples 64 --max_val_samples 16
+
+# 3. Baseline score of the untuned model on the validation split
+.venv/bin/python -m tanglish_asr.whisper_eval --model openai/whisper-tiny \
+  --split private_outputs/finetune_data_v1/val.jsonl --review_csv private_outputs/finetune_data_v1/val_review.csv \
+  --output_json private_outputs/baseline/tiny_val.json
+
+# 4. Upload the splits and the audio they reference to the Modal volume
+#    (needs the project owner's approval; uploads the user's audio)
+modal run experiments/modal_finetune.py::upload --data-dir private_outputs/finetune_data_v1
+
+# 5. GPU smoke test on Modal (T4)
+modal run experiments/modal_finetune.py::main --model tiny --run-name tiny_gpu_smoke --smoke
+
+# 6. Full runs on Modal (resumable; rerunning the same command continues an interrupted run)
+modal run experiments/modal_finetune.py::main --model tiny --run-name tiny_v1
+modal run experiments/modal_finetune.py::main --model base --run-name base_v1
+
+# 7. Download a finished run from the volume
+modal volume get tanglish-asr runs/tiny_v1 private_outputs/downloaded/tiny_v1
+
+# 8. Final scoring of the downloaded best checkpoint
+.venv/bin/python -m tanglish_asr.whisper_eval --model private_outputs/downloaded/tiny_v1/best_model \
+  --split private_outputs/finetune_data_v1/val.jsonl --review_csv private_outputs/finetune_data_v1/val_review.csv \
+  --output_json private_outputs/final/tiny_v1_val.json
+```
+
+Modal needs `pip install modal==1.5.1` and `modal token new` once. Pins for the cloud image are in
+`requirements-modal.txt`.
 
 ## Training
 
