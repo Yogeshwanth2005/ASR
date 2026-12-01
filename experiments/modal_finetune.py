@@ -11,11 +11,12 @@ from pathlib import Path
 
 import modal
 
-from tanglish_asr.cloud import files_to_upload, remote_data_dir
+from tanglish_asr.cloud import chunked, files_to_upload, remote_data_dir
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REMOTE_ROOT = Path('/root/asr')
 RUN_NAME_PATTERN = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]*')
+UPLOAD_CHUNK_FILES = 250
 
 app = modal.App('tanglish-whisper-finetune')
 volume = modal.Volume.from_name('tanglish-asr', create_if_missing=True)
@@ -68,12 +69,19 @@ def _checked_data_dir(data_dir: str) -> str:
 @app.local_entrypoint()
 def upload(data_dir: str = 'private_outputs/finetune_data_v1') -> None:
     pairs = files_to_upload(REPO_ROOT, Path(_checked_data_dir(data_dir)))
-    total = 0
-    with volume.batch_upload(force=True) as batch:
-        for local_path, remote_path in pairs:
-            batch.put_file(local_path, remote_path)
-            total += local_path.stat().st_size
-    print(f'uploaded {len(pairs)} files, {total / 1e6:.1f} MB')
+    grand_total = sum(local_path.stat().st_size for local_path, _ in pairs)
+    print(f'uploading {len(pairs)} files, {grand_total / 1e6:.1f} MB', flush=True)
+    done_files, done_bytes = 0, 0
+    # One batch per chunk: a batch only sends when it closes, so this is what makes progress visible.
+    for chunk in chunked(pairs, UPLOAD_CHUNK_FILES):
+        with volume.batch_upload(force=True) as batch:
+            for local_path, remote_path in chunk:
+                batch.put_file(local_path, remote_path)
+        done_files += len(chunk)
+        done_bytes += sum(local_path.stat().st_size for local_path, _ in chunk)
+        print(f'  {done_files}/{len(pairs)} files, {done_bytes / 1e6:.1f}/{grand_total / 1e6:.1f} MB',
+              flush=True)
+    print(f'uploaded {done_files} files, {done_bytes / 1e6:.1f} MB', flush=True)
 
 
 @app.local_entrypoint()

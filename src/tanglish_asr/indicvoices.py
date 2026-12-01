@@ -46,8 +46,12 @@ def load_drafts(dataset_dir: Path) -> list[dict]:
         drafts = manifest.with_name(manifest.stem + DRAFT_SUFFIX)
         if not drafts.is_file():
             continue
+        items = _read_csv(manifest)
+        # Dev and test drafts are kept for evaluation and never enter the training splits.
+        if {(item.get('split') or '').strip() for item in items} != {'train'}:
+            continue
         manifest_rows: dict[str, dict] = {}
-        for item in _read_csv(manifest):
+        for item in items:
             clip_id = item['clip_id'].strip()
             if clip_id in seen or clip_id in manifest_rows:
                 raise ValueError(f'Clip {clip_id} is listed more than once ({manifest.name})')

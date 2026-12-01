@@ -147,6 +147,15 @@ class IndicVoicesTests(unittest.TestCase):
         (batch / 'existing_drafts_provenance.csv').write_text('clip_id\nzz\n', encoding='utf-8')
         self.assertEqual([r['clip_id'] for r in load_drafts(dataset)], ['a'])
 
+    def test_dev_and_test_drafts_are_not_loaded_for_training(self):
+        dataset = self.dataset([clip('a', 's1', 'r1')])
+        write_batch(dataset, 'dev', 'dev_001', [clip('d1', 'dev-only', 'rd')])
+        write_batch(dataset, 'test', 'test_001', [clip('t1', 'test-only', 'rt'), clip('t2', 'test-only', 'rt')])
+        drafts = dataset / 'transcription' / 'batches' / 'test' / 'test_001_drafts.csv'
+        # Drafting in progress: the test drafts cover only part of the manifest.
+        drafts.write_text('clip_id,roman_transcript,audio_issue\nt1,naan varen,none\n', encoding='utf-8')
+        self.assertEqual([r['clip_id'] for r in load_drafts(dataset)], ['a'])
+
     def test_speaker_also_in_dev_or_test_fails(self):
         dataset = self.dataset(default_clips(), dev_speakers=('s3',))
         with self.assertRaisesRegex(ValueError, 'dev'):

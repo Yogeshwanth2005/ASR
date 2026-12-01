@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
-from tanglish_asr.cloud import files_to_upload, remote_data_dir
+from tanglish_asr.cloud import chunked, files_to_upload, remote_data_dir
 
 
 class FilesToUploadTests(unittest.TestCase):
@@ -93,6 +93,18 @@ class RemoteDataDirTests(unittest.TestCase):
         for bad in ('Data/splits', 'private_outputs', 'private_outputs_old/splits', ''):
             with self.assertRaises(ValueError):
                 remote_data_dir(bad)
+
+
+class ChunkedTests(unittest.TestCase):
+    def test_splits_in_order_with_a_short_last_chunk(self):
+        self.assertEqual(list(chunked(list(range(5)), 2)), [[0, 1], [2, 3], [4]])
+
+    def test_empty_input_gives_no_chunks(self):
+        self.assertEqual(list(chunked([], 3)), [])
+
+    def test_size_below_one_is_refused(self):
+        with self.assertRaises(ValueError):
+            list(chunked([1], 0))
 
 
 if __name__ == '__main__':

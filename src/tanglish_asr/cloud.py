@@ -55,6 +55,14 @@ def files_to_upload(root: Path, data_dir: Path) -> list[tuple[Path, str]]:
     return [(pairs[remote], remote) for remote in sorted(pairs)]
 
 
+def chunked(items: list, size: int):
+    """Yield consecutive slices of at most ``size`` items, so uploads can report progress."""
+    if size < 1:
+        raise ValueError(f'chunk size must be at least 1, got {size}')
+    for start in range(0, len(items), size):
+        yield items[start:start + size]
+
+
 def _remote(private: Path, local: Path) -> str:
     return local.relative_to(private).as_posix()
 
